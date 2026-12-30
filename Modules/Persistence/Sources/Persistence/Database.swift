@@ -1,6 +1,8 @@
 import Foundation
 import GRDB
 import Observability
+import SQLite3
+import Synchronization
 
 /// Thread-safe, actor-isolated gateway to the SQLite database.
 ///
@@ -236,22 +238,61 @@ public actor Database {
         try db.execute(sql: "PRAGMA recursive_triggers = ON")
     }
 
-    /// Registers the `REGEXP(pattern, value)` SQLite function.
+    /// Registers the `REGEXP(pattern, value)` SQLite function directly via
+    /// `sqlite3_create_function_v2` to eliminate per-row `DatabaseValue` boxing
+    /// and Swift `String` bridging allocations.
     ///
-    /// Uses `NSRegularExpression` with unanchored, case-insensitive matching.
-    /// The compiled expression is cached per connection.
+    /// Uses a 1-entry raw-byte MRU fast path plus a bounded 64-entry LRU cache
+    /// (`RegexCache`) per connection. Simple literal/alternation patterns get a
+    /// single-pass 128-bit first-byte bitmask ASCII scanner on pure-ASCII input,
+    /// falling back to cached `NSRegularExpression` for any non-ASCII bytes so
+    /// Unicode case-folding semantics remain identical.
     private static func registerREGEXP(in db: GRDB.Database) {
-        let function = DatabaseFunction("REGEXP", argumentCount: 2, pure: true) { dbValues in
-            guard
-                let pattern = String.fromDatabaseValue(dbValues[0]),
-                let value = String.fromDatabaseValue(dbValues[1]) else { return false }
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else {
-                return false
-            }
-            let range = NSRange(value.startIndex..., in: value)
-            return regex.firstMatch(in: value, range: range) != nil
+        guard let conn = db.sqliteConnection else { return }
+        let cache = RegexCache(capacity: 64)
+        let userData = Unmanaged.passRetained(cache).toOpaque()
+        let flags = SQLITE_UTF8 | SQLITE_DETERMINISTIC
+        let destroyCache: @convention(c) (UnsafeMutableRawPointer?) -> Void = { rawUserData in
+            guard let rawUserData else { return }
+            Unmanaged<RegexCache>.fromOpaque(rawUserData).release()
         }
-        db.add(function: function)
+        sqlite3_create_function_v2(
+            conn,
+            "REGEXP",
+            2,
+            flags,
+            userData,
+            { ctx, argc, argv in
+                guard argc == 2,
+                      let argv,
+                      let v0 = argv[0],
+                      let v1 = argv[1],
+                      sqlite3_value_type(v0) != SQLITE_NULL,
+                      sqlite3_value_type(v1) != SQLITE_NULL,
+                      let rawUserData = sqlite3_user_data(ctx) else {
+                    sqlite3_result_int(ctx, 0)
+                    return
+                }
+                guard let patPtr = sqlite3_value_text(v0),
+                      let valPtr = sqlite3_value_text(v1) else {
+                    sqlite3_result_int(ctx, 0)
+                    return
+                }
+                let patLen = Int(sqlite3_value_bytes(v0))
+                let valLen = Int(sqlite3_value_bytes(v1))
+                let cache = Unmanaged<RegexCache>.fromOpaque(rawUserData).takeUnretainedValue()
+                let hit = cache.matchesUTF8(
+                    patternPtr: patPtr,
+                    patternLen: patLen,
+                    valuePtr: valPtr,
+                    valueLen: valLen
+                )
+                sqlite3_result_int(ctx, hit ? 1 : 0)
+            },
+            nil,
+            nil,
+            destroyCache
+        )
     }
 
     private static func configure(writer: any DatabaseWriter) async throws {
