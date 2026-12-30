@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Podcast show notes, transcripts, synced lyrics, broken feed dates, and time and date labels across the library and log console now load and format much faster.
 
 - Phone Sync builds your library list and compresses it much faster when syncing large collections.
+- Sorting, filtering, switching between albums and artists, and scanning for duplicate tracks are now much faster on large libraries.
 - Scanning your music library, opening the Library Summary, importing playlists, matching Last.fm listening history, and running regular-expression smart playlist rules are all significantly faster.
 - Playback is steadier while your Mac is busy. Bòcan prepares the next moment of music on its own, so other work in the app, such as measuring loudness for a batch of songs, can no longer hold it up and cause a short skip. If you still hear a skip, Bòcan now notes it in its log, with what caused it, and the log you export from Settings, Diagnostics carries it. Thanks for reporting this one @go1968.
 
