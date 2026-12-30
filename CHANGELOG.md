@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Long song titles in the Mini Player now stay inside their column instead of overlapping the playback buttons, square Mini Player artwork no longer pushes the controls off the edge of the window, and the visualizer side pane's controls now sit along the bottom clear of the track title.
 - Refreshed the app interface for macOS Liquid Glass, including translucent song and browse lists, clearer table typography and four-digit years, a floating playback bar, floating Lyrics and Visualizer panels, updated Mini Player and menu bar controls, and translucent headers and banners.
+- Shuffling very large queues is now virtually instant, and loudness analysis uses far less memory and finishes over ten times faster with identical results. Crossfades and audio effects also use noticeably less processor time during playback.
 
 - Playback is steadier while your Mac is busy. Bòcan prepares the next moment of music on its own, so other work in the app, such as measuring loudness for a batch of songs, can no longer hold it up and cause a short skip. If you still hear a skip, Bòcan now notes it in its log, with what caused it, and the log you export from Settings, Diagnostics carries it. Thanks for reporting this one @go1968.
 
