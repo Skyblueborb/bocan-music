@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Library scans, smart playlists, and large song lists now use much less memory by streaming folders as they go and loading only the track fields needed for each view.
 - Playback now uses less memory during track changes and audio analysis, saving only the current playback position between tracks instead of rewriting the full queue.
 - Phone sync, artist lookups, podcast chapters, and background caches now use less memory.
+- Browsing songs, albums, and streaming libraries now uses much less memory, fixing retained table data when switching views and capping artwork caches.
 
 - Playback is steadier while your Mac is busy. Bòcan prepares the next moment of music on its own, so other work in the app, such as measuring loudness for a batch of songs, can no longer hold it up and cause a short skip. If you still hear a skip, Bòcan now notes it in its log, with what caused it, and the log you export from Settings, Diagnostics carries it. Thanks for reporting this one @go1968.
 
