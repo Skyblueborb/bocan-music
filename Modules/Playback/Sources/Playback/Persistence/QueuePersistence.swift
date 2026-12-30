@@ -46,7 +46,18 @@ private struct PersistedQueueItemV2: Codable {
         self.lastPlayedAt = item.lastPlayedAt
         self.albumID = item.albumID
         self.artistID = item.artistID
-        self.playableSource = item.playableSource
+        // Strip embedded security-scoped bookmark bytes from `.localBookmark`
+        // so 50k local items never serialize 150–400 MB of Base64 JSON (which
+        // also caused 450 MB–1.2 GB spikes on every track change). Remote
+        // sources (`.subsonic`, `.jellyfin`, `.podcast`, `.internetRadio`) are
+        // preserved verbatim.
+        switch item.playableSource {
+        case .localBookmark:
+            self.playableSource = .localBookmark(Data())
+
+        default:
+            self.playableSource = item.playableSource
+        }
     }
 
     func toQueueItem() -> QueueItem {
@@ -208,36 +219,18 @@ private struct QueuePayloadV1: Codable {
     var shuffleState: ShuffleState
 }
 
-// MARK: - RestoredQueue
-
-/// What `QueuePersistence.restore()` read back from the settings table.
-public struct RestoredQueue: Sendable {
-    /// The queue's items, in order.
-    public let items: [QueueItem]
-    /// The index of the item that was current, if one was.
-    public let currentIndex: Int?
-    /// The repeat mode in effect when the queue was saved.
-    public let repeatMode: RepeatMode
-    /// The shuffle state in effect when the queue was saved.
-    public let shuffleState: ShuffleState
-    /// A message for the user when the saved queue was discarded because a
-    /// newer build wrote it; `nil` otherwise.
-    public let schemaWarning: String?
-}
-
 // MARK: - QueuePersistence
 
 /// Saves and restores the playback queue from the `settings` table.
 ///
 /// Active key: `"playback.queue.v2"` (Codable JSON blob via
-/// `SettingsRepository`). The v2 schema adds `PlayableSource` per item so
-/// remote Subsonic tracks survive a relaunch. On first launch after the
-/// upgrade, any legacy `"playback.queue.v1"` blob is read, every item is
-/// promoted to `.localBookmark(Data())`, persisted under v2, and the v1
-/// key is deleted.
+/// `SettingsRepository`). Cursor-only updates (`currentIndex`, `repeatMode`,
+/// `shuffleState`) write a ~64-byte `"playback.queue.cursor.v2"` record
+/// instead of re-serializing the entire item list on every track transition.
 public actor QueuePersistence {
     static let settingsKeyV1 = "playback.queue.v1"
     static let settingsKeyV2 = "playback.queue.v2"
+    static let settingsKeyCursor = "playback.queue.cursor.v2"
     /// The schema version this build writes.  Increment when adding fields
     /// to `QueuePayloadV2` that older builds cannot interpret.
     public static let currentSchemaVersion = 2
@@ -248,6 +241,8 @@ public actor QueuePersistence {
     /// so tests can collapse the window instead of sleeping past the 2 s default.
     private let debounce: Duration
     private var pendingSave: Task<Void, Never>?
+    private var pendingCursorSave: Task<Void, Never>?
+    private var hasPendingFullSave = false
 
     /// Creates a persistence actor that reads and writes the `settings` table
     /// of `database`. `debounce` is how long `scheduleSave` waits before it writes.
@@ -258,14 +253,17 @@ public actor QueuePersistence {
 
     // MARK: - Save
 
-    /// Debounced save. Multiple rapid calls within 2 s coalesce into one write.
+    /// Debounced full save (items + cursor). Multiple rapid calls coalesce into one write.
     public func scheduleSave(
         items: [QueueItem],
         currentIndex: Int?,
         repeatMode: RepeatMode,
         shuffleState: ShuffleState
     ) {
+        self.pendingCursorSave?.cancel()
+        self.pendingCursorSave = nil
         self.pendingSave?.cancel()
+        self.hasPendingFullSave = true
         let debounce = self.debounce
         self.pendingSave = Task { [weak self] in
             guard let self else { return }
@@ -277,15 +275,46 @@ public actor QueuePersistence {
                 repeatMode: repeatMode,
                 shuffleState: shuffleState
             )
+            await self.markFullSaveComplete()
         }
     }
 
+    /// Lightweight debounced save for cursor-only changes (`currentIndex`,
+    /// `repeatMode`, `shuffleState`) when the item array is unchanged (~64 B
+    /// instead of re-encoding up to 50k items into JSON on every track advance).
+    public func scheduleCursorSave(
+        currentIndex: Int?,
+        repeatMode: RepeatMode,
+        shuffleState: ShuffleState
+    ) {
+        // If a full save is already scheduled, let it carry the structural write;
+        // still persist the latest cursor right after it if needed.
+        self.pendingCursorSave?.cancel()
+        let debounce = self.debounce
+        let cursor = QueueCursorState(
+            currentIndex: currentIndex,
+            repeatMode: repeatMode,
+            shuffleState: shuffleState
+        )
+        self.pendingCursorSave = Task { [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(for: debounce)
+            guard !Task.isCancelled else { return }
+            await self.flushCursor(cursor)
+        }
+    }
+
+    private func markFullSaveComplete() {
+        self.hasPendingFullSave = false
+    }
+
     #if DEBUG
-        /// Awaits the in-flight debounced save, if any. Test-only seam so suites can
-        /// deterministically wait for `scheduleSave` to complete (through its
-        /// debounce and flush) instead of sleeping past a guessed window (#323).
+        /// Awaits any in-flight debounced save. Test-only seam so suites can
+        /// deterministically wait for `scheduleSave` / `scheduleCursorSave` to
+        /// complete instead of sleeping past a guessed window (#323).
         func awaitPendingSaveForTesting() async {
             await self.pendingSave?.value
+            await self.pendingCursorSave?.value
         }
     #endif
 
@@ -302,58 +331,87 @@ public actor QueuePersistence {
     public func restore() async -> RestoredQueue? {
         do {
             if let payload: QueuePayloadV2 = try await repo.get(QueuePayloadV2.self, for: Self.settingsKeyV2) {
-                // Guard against future-version blobs written by a newer build.
-                if payload.version > Self.currentSchemaVersion {
-                    return await self.discardFutureSchemaBlob(onDiskVersion: payload.version)
-                }
-                let items = payload.items.map { $0.toQueueItem() }
-                self.log.debug("queue.restore", ["count": items.count, "schema": payload.version])
-                if !payload.droppedItemFailures.isEmpty {
-                    // The rest of the queue restores; these items are gone.
-                    self.log.warning("queue.restore.itemsDropped", [
-                        "dropped": payload.droppedItemFailures.count,
-                        "firstError": payload.droppedItemFailures[0],
-                    ])
-                }
-                return RestoredQueue(
-                    items: items,
-                    currentIndex: payload.currentIndex,
-                    repeatMode: payload.repeatMode,
-                    shuffleState: payload.shuffleState,
-                    schemaWarning: nil
-                )
+                return await self.restoreV2Payload(payload)
             }
             if let legacy: QueuePayloadV1 = try await repo.get(QueuePayloadV1.self, for: Self.settingsKeyV1) {
-                let items = legacy.items.map { $0.toQueueItem() }
-                self.log.info("queue.restore.migrate.v1.v2", ["count": items.count])
-                await self.flush(
-                    items: items,
-                    currentIndex: legacy.currentIndex,
-                    repeatMode: legacy.repeatMode,
-                    shuffleState: legacy.shuffleState
-                )
-                do {
-                    try await self.repo.remove(key: Self.settingsKeyV1)
-                } catch {
-                    // The v1 blob survives, so this migration runs again on
-                    // the next launch, and the one after (#494).
-                    self.log.warning("queue.restore.legacyBlobRemoveFailed", [
-                        "error": String(reflecting: error),
-                    ])
-                }
-                return RestoredQueue(
-                    items: items,
-                    currentIndex: legacy.currentIndex,
-                    repeatMode: legacy.repeatMode,
-                    shuffleState: legacy.shuffleState,
-                    schemaWarning: nil
-                )
+                return await self.restoreLegacyPayload(legacy)
             }
             return nil
         } catch {
             self.log.error("queue.restore.failed", ["error": String(reflecting: error)])
             return nil
         }
+    }
+
+    private func restoreV2Payload(_ payload: QueuePayloadV2) async -> RestoredQueue {
+        // Guard against future-version blobs written by a newer build.
+        if payload.version > Self.currentSchemaVersion {
+            return await self.discardFutureSchemaBlob(onDiskVersion: payload.version)
+        }
+        let items = payload.items.map { $0.toQueueItem() }
+        self.log.debug("queue.restore", ["count": items.count, "schema": payload.version])
+        if !payload.droppedItemFailures.isEmpty {
+            // The rest of the queue restores; these items are gone.
+            self.log.warning("queue.restore.itemsDropped", [
+                "dropped": payload.droppedItemFailures.count,
+                "firstError": payload.droppedItemFailures[0],
+            ])
+        }
+        var currentIndex = payload.currentIndex
+        var repeatMode = payload.repeatMode
+        var shuffleState = payload.shuffleState
+        do {
+            if let cursor: QueueCursorState = try await self.repo.get(
+                QueueCursorState.self,
+                for: Self.settingsKeyCursor
+            ) {
+                if let idx = cursor.currentIndex, items.indices.contains(idx) {
+                    currentIndex = idx
+                } else if cursor.currentIndex == nil {
+                    currentIndex = nil
+                }
+                repeatMode = cursor.repeatMode
+                shuffleState = cursor.shuffleState
+            }
+        } catch {
+            self.log.warning("queue.restore.cursorReadFailed", [
+                "error": String(reflecting: error),
+            ])
+        }
+        return RestoredQueue(
+            items: items,
+            currentIndex: currentIndex,
+            repeatMode: repeatMode,
+            shuffleState: shuffleState,
+            schemaWarning: nil
+        )
+    }
+
+    private func restoreLegacyPayload(_ legacy: QueuePayloadV1) async -> RestoredQueue {
+        let items = legacy.items.map { $0.toQueueItem() }
+        self.log.info("queue.restore.migrate.v1.v2", ["count": items.count])
+        await self.flush(
+            items: items,
+            currentIndex: legacy.currentIndex,
+            repeatMode: legacy.repeatMode,
+            shuffleState: legacy.shuffleState
+        )
+        do {
+            try await self.repo.remove(key: Self.settingsKeyV1)
+        } catch {
+            // The v1 blob survives, so this migration runs again on
+            // the next launch, and the one after (#494).
+            self.log.warning("queue.restore.legacyBlobRemoveFailed", [
+                "error": String(reflecting: error),
+            ])
+        }
+        return RestoredQueue(
+            items: items,
+            currentIndex: legacy.currentIndex,
+            repeatMode: legacy.repeatMode,
+            shuffleState: legacy.shuffleState,
+            schemaWarning: nil
+        )
     }
 
     /// Logs and deletes a blob written by a newer build, and returns the
@@ -408,9 +466,26 @@ public actor QueuePersistence {
         await Task.detached(priority: .background) {
             do {
                 try await repo.set(payload, for: QueuePersistence.settingsKeyV2)
+                do {
+                    try await repo.remove(key: QueuePersistence.settingsKeyCursor)
+                } catch {
+                    log.warning("queue.cursor.removeFailed", ["error": String(reflecting: error)])
+                }
                 log.debug("queue.saved", ["count": count, "schema": 2])
             } catch {
                 log.error("queue.save.failed", ["error": String(reflecting: error)])
+            }
+        }.value
+    }
+
+    private func flushCursor(_ cursor: QueueCursorState) async {
+        let repo = self.repo
+        let log = self.log
+        await Task.detached(priority: .background) {
+            do {
+                try await repo.set(cursor, for: QueuePersistence.settingsKeyCursor)
+            } catch {
+                log.error("queue.cursor.save.failed", ["error": String(reflecting: error)])
             }
         }.value
     }
