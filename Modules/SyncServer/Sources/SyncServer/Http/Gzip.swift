@@ -90,6 +90,7 @@ enum Gzip {
             }
         }
     }
+
     // MARK: - CRC-32 (IEEE 802.3 via system libz)
 
     static func crc32(_ data: Data) -> UInt32 {

@@ -77,6 +77,7 @@ actor ArtworkLoader {
     private nonisolated func cache(forMaxPixels maxPixels: Int) -> NSCache<NSString, NSImage> {
         maxPixels <= Self.thumbnailPixelCutoff ? self.thumbnailCache : self.largeCache
     }
+
     /// Synchronous in-memory cache lookup. Safe to call from `@MainActor`
     /// (such as `NSTableView` cell configuration) without hopping to the actor
     /// and flashing a placeholder while awaiting an already-cached cover.
