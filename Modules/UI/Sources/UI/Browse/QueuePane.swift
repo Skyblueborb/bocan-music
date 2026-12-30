@@ -1,4 +1,3 @@
-import AppKit
 import Playback
 import SwiftUI
 
@@ -24,11 +23,9 @@ public struct QueuePane: View {
     // MARK: - State
 
     @AppStorage(Self.widthKey) private var paneWidth: Double = 300
-    @State private var resizeDragStart: Double?
     @State private var upcomingCount = 0
     @State private var remainingDuration: TimeInterval = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     // MARK: - Init
 
@@ -43,21 +40,19 @@ public struct QueuePane: View {
     public var body: some View {
         VStack(spacing: 0) {
             self.header
-            Divider()
+            GlassPaneHairline()
             QueueView(vm: self.vm, showsGenre: false, setsNavigationTitle: false)
                 .scrollContentBackground(.hidden)
         }
         .frame(width: self.paneWidth)
-        .background {
-            if self.reduceTransparency {
-                Color(nsColor: .windowBackgroundColor)
-            } else {
-                Color.clear.background(.ultraThinMaterial)
-            }
-        }
+        .liquidGlassInspectorPanel(cornerRadius: 16)
         .overlay(alignment: .leading) {
-            self.resizeHandle
+            GlassPaneResizeHandle(paneWidth: self.$paneWidth)
         }
+        .padding(.top, 2)
+        .padding(.leading, 8)
+        .padding(.trailing, 10)
+        .padding(.bottom, 8)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(A11y.QueuePane.pane)
         .accessibilityLabel(L10n.string("Up Next pane"))
@@ -71,19 +66,26 @@ public struct QueuePane: View {
     // MARK: - Sub-views
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
                 Text(localized: "Up Next")
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
 
                 if self.upcomingCount > 0 {
                     Text(localized: "\(self.upcomingCount) songs")
-                        .font(.caption2)
+                        .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.quaternary, in: Capsule())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background {
+                            Capsule(style: .continuous)
+                                .fill(Color.primary.opacity(0.07))
+                        }
+                        .overlay {
+                            Capsule(style: .continuous)
+                                .strokeBorder(Color.separatorAdaptive, lineWidth: 0.5)
+                        }
                 }
 
                 Spacer()
@@ -93,7 +95,7 @@ public struct QueuePane: View {
                 } label: {
                     Image(systemName: "trash")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GlassPaneIconButtonStyle())
                 .disabled(!self.vm.nowPlaying.hasCurrentItem)
                 .help(L10n.string("Clear all tracks from the queue (⌘⇧⌫)"))
                 .accessibilityLabel(L10n.string("Clear queue"))
@@ -110,7 +112,7 @@ public struct QueuePane: View {
                 } label: {
                     Image(systemName: "xmark")
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(GlassPaneIconButtonStyle())
                 .help(L10n.string("Close Up Next pane"))
                 .accessibilityLabel(L10n.string("Close Up Next pane"))
                 .accessibilityIdentifier(A11y.QueuePane.closeButton)
@@ -130,37 +132,9 @@ public struct QueuePane: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-    }
-
-    private var resizeHandle: some View {
-        HStack(spacing: 0) {
-            Rectangle()
-                .fill(Color.clear)
-                .frame(width: 6)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                        .onChanged { value in
-                            if self.resizeDragStart == nil {
-                                self.resizeDragStart = self.paneWidth
-                            }
-                            let newWidth = (self.resizeDragStart ?? self.paneWidth) - value.translation.width
-                            self.paneWidth = max(220, min(600, newWidth))
-                        }
-                        .onEnded { _ in self.resizeDragStart = nil }
-                )
-                .onHover { hovering in
-                    if hovering {
-                        NSCursor.resizeLeftRight.push()
-                    } else {
-                        NSCursor.pop()
-                    }
-                }
-            Divider()
-        }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
     }
 
     // MARK: - Summary updates

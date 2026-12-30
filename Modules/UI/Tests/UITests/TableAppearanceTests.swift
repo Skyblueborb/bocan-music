@@ -129,15 +129,17 @@ struct TableAppearanceTests {
         #expect(text.contains("accessibilityReduceTransparency"))
     }
 
-    @Test("RootView gates LyricsPane on lyricsPaneVisible and attaches bottom inset on outer HStack")
+    @Test("RootView gates trailing panes cleanly and attaches bottom inset on outer HStack")
     func rootViewBottomInsetAndLyricsGate() throws {
-        let text = try self.source("AppRoot/RootView.swift")
-        #expect(text.contains("else if self.lyricsPaneVisible {"))
-        let hstack = try #require(text.range(of: "HStack(spacing: 0)"))
-        let afterHStack = text[hstack.lowerBound...]
-        let visualizer = try #require(afterHStack.range(of: "VisualizerPane("))
+        let rootText = try self.source("AppRoot/RootView.swift")
+        let hstack = try #require(rootText.range(of: "HStack(spacing: 0)"))
+        let afterHStack = rootText[hstack.lowerBound...]
+        let trailing = try #require(afterHStack.range(of: "TrailingSidePane("))
         let bottomInset = try #require(afterHStack.range(of: ".safeAreaInset(edge: .bottom"))
-        #expect(bottomInset.lowerBound > visualizer.lowerBound)
+        #expect(bottomInset.lowerBound > trailing.lowerBound)
+
+        let queuePane = try self.source("Browse/QueuePane.swift")
+        #expect(queuePane.contains("else if self.lyricsPaneVisible {"))
     }
 
     @Test("MainToolbarItems binds pane visibility dynamically and enforces mutual exclusivity")
@@ -148,12 +150,18 @@ struct TableAppearanceTests {
         #expect(text.contains("toggleTrailingPane("))
     }
 
-    @Test("LyricsPane and VisualizerPane use floating Liquid Glass chrome")
+    @Test("LyricsPane, QueuePane, and VisualizerPane use floating Liquid Glass chrome")
     func trailingPanesUseGlassChrome() throws {
         let lyrics = try self.source("Lyrics/LyricsPane.swift")
         #expect(lyrics.contains(".liquidGlassInspectorPanel(cornerRadius: 16)"))
         #expect(lyrics.contains("GlassPaneResizeHandle(paneWidth: self.$paneWidth)"))
         #expect(lyrics.contains(".padding(.leading, 8)"))
+
+        let queue = try self.source("Browse/QueuePane.swift")
+        #expect(queue.contains(".liquidGlassInspectorPanel(cornerRadius: 16)"))
+        #expect(queue.contains("GlassPaneResizeHandle(paneWidth: self.$paneWidth)"))
+        #expect(queue.contains("GlassPaneIconButtonStyle()"))
+        #expect(queue.contains(".padding(.leading, 8)"))
 
         let visualizer = try self.source("Visualizers/VisualizerPane.swift")
         #expect(visualizer.contains(".background(Color.black, ignoresSafeAreaEdges: [])"))
