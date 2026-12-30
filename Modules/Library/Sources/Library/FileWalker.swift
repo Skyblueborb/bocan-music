@@ -21,25 +21,121 @@ public enum FileWalker {
     ///   - supportedExtensions: Lower-case file extensions to emit.
     ///   - iCloudDownload: When `true`, request download of any iCloud
     ///     placeholders encountered. ADR-004 audit H7.
+    /// Pull-based directory traversal cursor using O(directory depth) memory
+    /// (~4 KiB) instead of pushing all 100k+ URLs + prefetched resource caches
+    /// into an unbounded `AsyncStream` buffer (~50–70 MB).
+    private final class DirectoryCursor: @unchecked Sendable {
+        private static let resourceKeys: [URLResourceKey] = [
+            .isDirectoryKey,
+            .isHiddenKey,
+            .isSymbolicLinkKey,
+            .isPackageKey,
+            .fileSizeKey,
+            // Prefetched so ScanCoordinator.prepareOne can read size + mtime
+            // straight from the URL cache instead of a second stat(2). #278.
+            .contentModificationDateKey,
+        ]
+
+        private var stack: [FileManager.DirectoryEnumerator] = []
+        private var singleFile: URL?
+        private let supportedExtensions: Set<String>
+        private let iCloudDownload: Bool
+
+        init(rootURL: URL, supportedExtensions: Set<String>, iCloudDownload: Bool) {
+            self.supportedExtensions = supportedExtensions
+            self.iCloudDownload = iCloudDownload
+            let fm = FileManager.default
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: rootURL.path, isDirectory: &isDir) else { return }
+            if !isDir.boolValue {
+                if supportedExtensions.contains(rootURL.pathExtension.lowercased()) {
+                    self.singleFile = rootURL
+                }
+                return
+            }
+            if let enumerator = fm.enumerator(
+                at: rootURL,
+                includingPropertiesForKeys: Self.resourceKeys,
+                options: [.skipsSubdirectoryDescendants]
+            ) {
+                self.stack.append(enumerator)
+            }
+        }
+
+        func nextURL() -> URL? {
+            if let single = self.singleFile {
+                self.singleFile = nil
+                return single
+            }
+            while !self.stack.isEmpty {
+                if Task.isCancelled {
+                    self.stack.removeAll(keepingCapacity: false)
+                    return nil
+                }
+                let current = self.stack[self.stack.count - 1]
+                guard let child = current.nextObject() as? URL else {
+                    self.stack.removeLast()
+                    continue
+                }
+                if let matched = self.inspect(child) {
+                    return matched
+                }
+            }
+            return nil
+        }
+
+        private func inspect(_ child: URL) -> URL? {
+            let name = child.lastPathComponent
+            if name.hasPrefix(".") {
+                return nil
+            }
+            if name.hasSuffix(".icloud") {
+                if self.iCloudDownload {
+                    FileWalker.requestICloudDownload(ofPlaceholder: child, named: name)
+                }
+                return nil
+            }
+            let resourceValues = try? child.resourceValues(
+                forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey, .isHiddenKey]
+            )
+            if resourceValues?.isHidden == true {
+                return nil
+            }
+            if resourceValues?.isSymbolicLink == true {
+                let target = child.resolvingSymlinksInPath()
+                guard FileManager.default.fileExists(atPath: target.path) else { return nil }
+            }
+            if resourceValues?.isDirectory == true {
+                if resourceValues?.isPackage == true {
+                    return nil
+                }
+                if let sub = FileManager.default.enumerator(
+                    at: child,
+                    includingPropertiesForKeys: Self.resourceKeys,
+                    options: [.skipsSubdirectoryDescendants]
+                ) {
+                    self.stack.append(sub)
+                }
+                return nil
+            }
+            return self.supportedExtensions.contains(child.pathExtension.lowercased()) ? child : nil
+        }
+    }
+
+    /// Lazily streams supported audio file URLs under `rootURL`.
     public static func walk(
         _ rootURL: URL,
         supportedExtensions: Set<String>,
         iCloudDownload: Bool = false
     ) -> AsyncStream<URL> {
-        AsyncStream { continuation in
-            let task = Task.detached(priority: .utility) {
-                self.enumerate(
-                    rootURL,
-                    extensions: supportedExtensions,
-                    iCloudDownload: iCloudDownload
-                ) { continuation.yield($0) }
-                continuation.finish()
-            }
-            // `Task.detached` severs the parent's cancellation chain, so the walk
-            // would otherwise keep running after the consumer cancels (or simply
-            // stops iterating). Propagate stream termination to the producer so a
-            // 10k+ file enumeration stops promptly instead of burning CPU/battery.
-            continuation.onTermination = { _ in task.cancel() }
+        let cursor = DirectoryCursor(
+            rootURL: rootURL,
+            supportedExtensions: supportedExtensions,
+            iCloudDownload: iCloudDownload
+        )
+        return AsyncStream {
+            guard !Task.isCancelled else { return nil }
+            return cursor.nextURL()
         }
     }
 
