@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - You can now open the Up Next queue in the right-hand side pane from a new button in the toolbar, in the same spot as Lyrics and the Visualizer. You can also turn on Show Up Next in side pane under Settings, Appearance to move Up Next out of the sidebar.
 
+- Long song titles in the Mini Player now stay inside their column instead of overlapping the playback buttons, square Mini Player artwork no longer pushes the controls off the edge of the window, and the visualizer side pane's controls now sit along the bottom clear of the track title.
 - Playback is steadier while your Mac is busy. Bòcan prepares the next moment of music on its own, so other work in the app, such as measuring loudness for a batch of songs, can no longer hold it up and cause a short skip. If you still hear a skip, Bòcan now notes it in its log, with what caused it, and the log you export from Settings, Diagnostics carries it. Thanks for reporting this one @go1968.
 
 - Closing the Lyrics or Visualizer pane with its close button no longer prevents it from reopening from the toolbar or the View menu. Before, the pane would not open again until playback moved to another song.
